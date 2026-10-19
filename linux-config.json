@@ -1,5 +1,5 @@
 {
-    "comment": "サンプル案件: krkrz_dev のコアデモ (src/core/data) を Linux アプリとしてパッケージする",
+    "comment": "サンプル: krkrz_dev のコアデモ (src/core/data) を Linux アプリとしてパッケージする",
 
     "name": "krkrz Sample",
     "version": "1.0.0",
@@ -42,7 +42,7 @@
         "baseFolder": "${PROJECT_DIR}",
         "sources": [
             {
-                "comment": "案件側の上書き用ファイル (先勝ち)",
+                "comment": "タイトル側の上書き用ファイル (先勝ち)",
                 "type": "mirror",
                 "from": "overlay",
                 "to": ""
