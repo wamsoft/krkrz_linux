@@ -1,4 +1,4 @@
-<!-- source_hash: e3dd21d99b0c -->
+<!-- source_hash: 54be2d9351ac -->
 # krkrz_linux — Kirikiri Z for Linux
 
 [日本語](README.md) | English
@@ -181,8 +181,14 @@ The documentation for Kirikiri Z itself is on the [documentation site](https://w
 
 ## License
 
-What is referenced or fetched at build time (the Kirikiri Z engine and plugins, SDL3, and the
-dependency libraries fetched through vcpkg) follows its own license. The package contains the
-`license.txt` and `licenses/` written out when Kirikiri Z is installed. Include any other license
-notices required in your distribution on the title side, according to the engine, plugins and
-libraries you use.
+This repository (build scripts, tools and templates) is under the [MIT License](LICENSE).
+
+The following, referenced or fetched at build time, follow their own licenses; the license of this
+repository does not extend to them.
+
+- The Kirikiri Z engine and plugins (each submodule under krkrz_dev)
+- SDL3 (zlib License) and the dependency libraries fetched through vcpkg
+- The Steam Linux Runtime SDK container used for building
+
+The package contains the `license.txt` and `licenses/` written out when Kirikiri Z is installed. Include any other license notices required in your distribution on the title side, according to the
+engine, plugins and libraries you use.
