@@ -6,6 +6,9 @@
     python3 tools/krkrz_linux.py stage      # install + assetPack + .cf/.desktop → package フォルダ
     python3 tools/krkrz_linux.py package    # package フォルダ → tar.gz
     python3 tools/krkrz_linux.py clean
+    python3 tools/krkrz_linux.py deploy     # 携帯機 (hako-os) へ転送して起動 (arm64)
+
+    --arch x64|arm64 (環境変数 KRKRZ_LINUX_ARCH) で linux-config.json の arch を上書きできる。
 
 フォルダの決まり (krkrz_android と同じ):
   BUILD_SYSTEM_DIR  このリポジトリ (固定)
@@ -23,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,8 +39,33 @@ import stage as stage_engine  # noqa: E402
 logger = logging.getLogger("krkrz_linux")
 
 BUILD_SYSTEM_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_IMAGE = "deckbuild-sniper"   # steamdev の deckbuild/deckbuild.sh image で作るイメージ
-CACHE_VOLUME = "deckbuild-cache"     # vcpkg バイナリキャッシュ (deckbuild と共用)
+# アーキテクチャごとのビルド環境 (steamdev の deckbuild と同じイメージ・キャッシュを使う)
+#   x64  : Steam Linux Runtime 3.0 "sniper" SDK (glibc 2.31)。Steam / SteamOS / 一般のディストリ向け
+#          (deckbuild/deckbuild.sh image)
+#   arm64: Debian trixie + aarch64 クロスコンパイラ。Retroid Pocket Mini 等の hako-os 向け
+#          (deckbuild/deckbuild.sh -T rpmini image)
+ARCH_ENV = {
+    "x64": {
+        "image": "deckbuild-sniper",
+        "cache": "deckbuild-cache",
+        "cc": "gcc-14", "cxx": "g++-14",
+        "toolchain": None,          # vcpkg の scripts/toolchains/linux.cmake
+        "cmake": {},
+    },
+    "arm64": {
+        "image": "deckbuild-rpmini",
+        "cache": "deckbuild-cache-rpmini",
+        "cc": "aarch64-linux-gnu-gcc", "cxx": "aarch64-linux-gnu-g++",
+        # イメージ内のクロス toolchain。vcpkg の ports も overlay triplet (arm64-linux) 経由で同じものを使う
+        "toolchain": "/opt/rpmini/aarch64-linux-gnu.cmake",
+        "cmake": {
+            # X11 などが無くても SDL を作れるようにする (携帯機は KMS/DRM か Wayland)
+            "SDL_UNIX_CONSOLE_BUILD": "ON",
+            # AccessKit (スクリーンリーダー連携) は Linux arm64 のビルド済みが無い
+            "KRKRZ_USE_A11Y": "OFF",
+        },
+    },
+}
 IN_CONTAINER_ENV = "KRKRZ_LINUX_IN_CONTAINER"
 
 
@@ -70,12 +99,16 @@ class Config:
         self.exe_name = r.get("exeName", "krkrz")
         self.org_name = r.get("orgName", "wamsoft")
         self.app_name = r.get("appName", self.exe_name)
-        self.arch = r.get("arch", "x64")
+        self.arch = os.environ.get("KRKRZ_LINUX_ARCH") or r.get("arch", "x64")
+        if self.arch not in ARCH_ENV:
+            sys.exit(f"arch が不正です: {self.arch} (x64 / arm64)")
+        self.env = ARCH_ENV[self.arch]
         cm = r.get("cmake", {})
         self.build_type = cm.get("buildType", "Release")
         self.preset_triplet = {"x64": "x64-linux", "arm64": "arm64-linux"}[self.arch]
 
-        out = self.project_dir / "build" / "linux"
+        # x64 は従来どおり build/linux、それ以外は build/linux-<arch> (同じ案件で両方作れる)
+        out = self.project_dir / "build" / ("linux" if self.arch == "x64" else f"linux-{self.arch}")
         self.out_dir = out
         self.generated_dir = out / "generated"
         self.cmake_dir = out / "cmake"
@@ -180,10 +213,13 @@ def build_native(cfg: Config) -> None:
         sys.exit("VCPKG_ROOT が未設定です")
     myapp = gen_myapp_cmake(cfg)
     cm = cfg.raw.get("cmake", {})
+    chainload = cfg.env["toolchain"] or f"{vcpkg}/scripts/toolchains/linux.cmake"
+    if not Path(chainload).is_file():
+        sys.exit(f"toolchain がありません: {chainload} (arch={cfg.arch} はコンテナ内でビルドしてください)")
     args = [
         "cmake", "-S", BUILD_SYSTEM_DIR, "-B", cfg.cmake_dir, "-G", "Ninja Multi-Config",
         f"-DCMAKE_TOOLCHAIN_FILE={vcpkg}/scripts/buildsystems/vcpkg.cmake",
-        f"-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE={vcpkg}/scripts/toolchains/linux.cmake",
+        f"-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE={chainload}",
         "-DVCPKG_CRT_LINKAGE=dynamic", "-DVCPKG_LIBRARY_LINKAGE=static",
         f"-DVCPKG_TARGET_TRIPLET={cfg.preset_triplet}",
         f"-DVCPKG_TARGET_ARCHITECTURE={cfg.arch}",
@@ -192,7 +228,8 @@ def build_native(cfg: Config) -> None:
         f"-DMYAPP_CMAKE_FILE={myapp}",
         f"-DKRKRZ_EXE_NAME={cfg.exe_name}",
     ]
-    for k, v in cm.get("options", {}).items():
+    # arch ごとの既定 → linux-config.json の options の順 (後に書いた方が勝つ)
+    for k, v in list(cfg.env["cmake"].items()) + list(cm.get("options", {}).items()):
         args.append(f"-D{k}={cfg.expand(str(v))}")
     _run(args)
     _run(["cmake", "--build", cfg.cmake_dir, "--config", cfg.build_type])
@@ -203,12 +240,12 @@ def build_native(cfg: Config) -> None:
 
 
 def build_in_container(cfg: Config) -> None:
-    """steamdev deckbuild の sniper SDK イメージで build_native を実行する。
+    """steamdev deckbuild のイメージ (x64 = sniper SDK / arm64 = rpmini) で build_native を実行する。
 
     パスはホストと同じ絶対パスでマウントするので、生成物のパスがそのまま通る。
     cmake のビルドツリーは named volume (bind mount の遅い I/O を避ける)。
     """
-    image = os.environ.get("KRKRZ_LINUX_IMAGE", DEFAULT_IMAGE)
+    image = os.environ.get("KRKRZ_LINUX_IMAGE", cfg.env["image"])
     mounts: list = []
     for p in sorted({cfg.krkrz_base, BUILD_SYSTEM_DIR, cfg.project_dir}, key=lambda x: len(str(x))):
         if not any(p == m or m in p.parents for m in mounts):
@@ -227,9 +264,10 @@ def build_in_container(cfg: Config) -> None:
         cmd += ["-v", f"{m}:{m}"]
     cmd += [
         "-v", f"{vol}:{cfg.cmake_dir}",
-        "-v", f"{CACHE_VOLUME}:/cache",
+        "-v", f"{cfg.env['cache']}:/cache",
         "-e", "VCPKG_DEFAULT_BINARY_CACHE=/cache/vcpkg-bincache",
-        "-e", "CC=gcc-14", "-e", "CXX=g++-14",
+        "-e", f"CC={cfg.env['cc']}", "-e", f"CXX={cfg.env['cxx']}",
+        "-e", f"KRKRZ_LINUX_ARCH={cfg.arch}",
         "-e", f"KRKRZ_BASE={cfg.krkrz_base}",
         "-e", f"PROJECT_DIR={cfg.project_dir}",
         "-e", f"{IN_CONTAINER_ENV}=1",
@@ -290,6 +328,50 @@ def cmd_package(cfg: Config) -> None:
             logger.warning("package format %r is not implemented yet", f)
 
 
+def cmd_deploy(cfg: Config, run: bool) -> None:
+    """package フォルダを携帯機 (hako-os) へ送り、アプリとして登録して起動する。
+
+    linux-config.json の "device" (省略可。環境変数で上書きできる):
+      host     ssh の接続先           既定 root@192.168.7.2   (KRKRZ_LINUX_DEVICE)
+      baseDir  置き場所               既定 /data/dev          (KRKRZ_LINUX_DEVICE_DIR)
+      title    フォルダ名・アプリ名   既定 exeName
+      args     起動引数 (data の後ろ) 既定 -fullscreen=yes
+    送り先 <baseDir>/<title>/ に package フォルダの中身を rsync し、
+    <baseDir>/apps/<title>.app (Name= / Exec= / Args=) を書いて
+    /usr/lib/hako/launch-app <title> で起動する。ssh の追加オプションは KRKRZ_LINUX_SSH_OPTS。
+    """
+    if not cfg.package_dir.is_dir():
+        sys.exit("package フォルダがありません。先に stage を実行してください")
+    dev = cfg.raw.get("device", {})
+    host = os.environ.get("KRKRZ_LINUX_DEVICE") or dev.get("host", "root@192.168.7.2")
+    base = (os.environ.get("KRKRZ_LINUX_DEVICE_DIR") or dev.get("baseDir", "/data/dev")).rstrip("/")
+    title = dev.get("title", cfg.exe_name)
+    extra = dev.get("args", "-fullscreen=yes")
+    ssh_opts = os.environ.get("KRKRZ_LINUX_SSH_OPTS", "").split()
+    dest = f"{base}/{title}"
+    ssh = ["ssh", *ssh_opts, host]
+
+    _run([*ssh, f"mkdir -p {shlex.quote(dest)} {shlex.quote(base + '/apps')}"])
+    rsh = " ".join(["ssh", *ssh_opts])
+    _run(["rsync", "-a", "--delete", "-e", rsh, f"{cfg.package_dir}/", f"{host}:{dest}/"])
+
+    # 引数なしでも data/ や data.xp3 は自動検出されるが、起動元のカレントに依らないよう明示する
+    data = ""
+    if (cfg.package_dir / "data").is_dir():
+        data = f"{dest}/data"
+    elif (cfg.package_dir / "data.xp3").is_file():
+        data = f"{dest}/data.xp3"
+    app = "\n".join([
+        f"Name={cfg.name}",
+        f"Exec={dest}/{cfg.exe_name}",
+        f"Args={' '.join(x for x in (data, extra) if x)}",
+    ]) + "\n"
+    _run([*ssh, f"cat > {shlex.quote(base + '/apps/' + title + '.app')}"], input=app.encode("utf-8"))
+    logger.info("deployed to %s:%s", host, dest)
+    if run:
+        _run([*ssh, f"/usr/lib/hako/launch-app {shlex.quote(title)}"])
+
+
 def cmd_clean(cfg: Config) -> None:
     vol = "krkrz-linux-build-" + hashlib.sha1(str(cfg.cmake_dir).encode()).hexdigest()[:12]
     subprocess.run(["docker", "volume", "rm", vol], capture_output=True)
@@ -301,10 +383,15 @@ def cmd_clean(cfg: Config) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["all", "build", "stage", "package", "gen", "clean"])
+    ap.add_argument("command", choices=["all", "build", "stage", "package", "gen", "clean", "deploy"])
+    ap.add_argument("--arch", choices=sorted(ARCH_ENV),
+                    help="linux-config.json の arch を上書きする (環境変数 KRKRZ_LINUX_ARCH と同じ)")
+    ap.add_argument("--no-run", action="store_true", help="deploy で起動まではしない")
     ap.add_argument("--native", action="store_true",
                     help="コンテナを使わずこのマシンでビルドする (参考ビルド。配布物は sniper で作ること)")
     a = ap.parse_args()
+    if a.arch:
+        os.environ["KRKRZ_LINUX_ARCH"] = a.arch
     cfg = Config()
     if a.command == "gen":
         gen_myapp_cmake(cfg)
@@ -317,6 +404,8 @@ def main() -> None:
         cmd_package(cfg)
     elif a.command == "clean":
         cmd_clean(cfg)
+    elif a.command == "deploy":
+        cmd_deploy(cfg, not a.no_run)
     elif a.command == "all":
         cmd_build(cfg, a.native)
         cmd_stage(cfg)

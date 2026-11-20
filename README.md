@@ -90,7 +90,7 @@ krkrz_android と同じく、このリポジトリは共通のビルドシステ
 | `name` / `version` | 表示名 / 版 (tar.gz の名前に入ります) |
 | `exeName` | 実行ファイル名 (krkrz の `KRKRZ_EXE_NAME`)。`<exeName>.cf` もこの名前です |
 | `orgName` / `appName` | **セーブデータの場所** を決める組織名 / アプリ名。`<exeName>.cf` に `orgname` / `appname` として書かれます ([セーブデータの場所](#セーブデータの場所)) |
-| `arch` | `x64` (既定) / `arm64` |
+| `arch` | `x64` (既定) / `arm64` ([arm64](#arm64-携帯機--hako-os)) |
 | `cmake.buildType` | `Release` (既定) / `Debug` |
 | `cmake.options` | 追加の CMake 変数 (`{"MASTER": "ON"}` など) |
 | `cmake.pluginFolders` / `plugins` / `staticPlugins` | プラグインの検索フォルダ / ビルドするプラグイン (フォルダ名) / 静的リンクするもの (外枠共通の書式) |
@@ -154,6 +154,40 @@ gameid は英数字・`_`・`.` だけです (ハイフン不可)。2026-10-06 �
 Steam Deck (SteamOS 3.8.16、ネイティブ実行) の動作を確認済みです
 (`-demotest` で全 24 シーン ok、同梱 SDL3 が読まれ、保存場所は
 `/home/deck/.local/share/wamsoft/krkrz-sample/`)。
+
+## arm64 (携帯機 / hako-os)
+
+Retroid Pocket Mini などで動く hako-os (Debian 13 "trixie" arm64) 向けに、aarch64 のバイナリも作れます。
+x86_64 のマシン上で Debian trixie + aarch64 クロスコンパイラのコンテナを使ってビルドします
+(glibc やシステムのライブラリが実機と同じ版になります)。
+
+準備: steamdev の `bash deckbuild/deckbuild.sh -T rpmini image` で `deckbuild-rpmini` イメージを作ります。
+
+```bash
+export KRKRZ_BASE=~/kirikiri
+
+# サンプル (コアデモ) を arm64 でパッケージ化
+make all ARCH=arm64
+# → build/linux-arm64/package/krkrz-sample/      そのまま動くフォルダ
+#   build/linux-arm64/dist/krkrz-sample-1.0.0-linux-aarch64.tar.gz
+
+# 実機へ送ってアプリとして登録し、起動する
+make deploy ARCH=arm64
+
+# 自分のタイトル (linux-config.json に "arch": "arm64" と書いてもよい)
+PROJECT_DIR=/path/to/mygame make -C /path/to/krkrz_linux all deploy ARCH=arm64
+```
+
+- `ARCH=arm64` (`--arch arm64` / 環境変数 `KRKRZ_LINUX_ARCH`) は `linux-config.json` の `arch` を上書きします。
+  出力は `build/linux-arm64/` で、x64 (`build/linux/`) と並べて作れます
+- arm64 では CMake に `SDL_UNIX_CONSOLE_BUILD=ON` と `KRKRZ_USE_A11Y=OFF` (AccessKit に Linux arm64 の
+  ビルド済みが無いため) を既定で渡します。`cmake.options` に書けば上書きできます
+- `make deploy` は package フォルダを `root@192.168.7.2:/data/dev/<タイトル>/` へ rsync し、
+  `/data/dev/apps/<タイトル>.app` (`Name=` / `Exec=` / `Args=<data> -fullscreen=yes`) を書いて
+  `/usr/lib/hako/launch-app <タイトル>` で起動します。起動しないときは `python3 tools/krkrz_linux.py deploy --arch arm64 --no-run`
+- 送り先は `linux-config.json` の `device` (`host` / `baseDir` / `title` / `args`) か、環境変数
+  `KRKRZ_LINUX_DEVICE` (例 `root@192.168.7.2`) / `KRKRZ_LINUX_DEVICE_DIR` で変えられます。
+  ssh の鍵などは `KRKRZ_LINUX_SSH_OPTS` (例 `"-i ~/.ssh/hako"`) で渡します
 
 ## 配布形式の対応状況
 

@@ -93,7 +93,7 @@ The file at the root of the repository is both the sample and the template.
 | `name` / `version` | Display name / version (included in the tar.gz name) |
 | `exeName` | The executable name (krkrz's `KRKRZ_EXE_NAME`). `<exeName>.cf` uses this name too |
 | `orgName` / `appName` | Organization name / app name that decide **the save data location**. Written to `<exeName>.cf` as `orgname` / `appname` ([Save data location](#save-data-location)) |
-| `arch` | `x64` (default) / `arm64` |
+| `arch` | `x64` (default) / `arm64` ([arm64](#arm64-handhelds--hako-os)) |
 | `cmake.buildType` | `Release` (default) / `Debug` |
 | `cmake.options` | Additional CMake variables (`{"MASTER": "ON"}` and so on) |
 | `cmake.pluginFolders` / `plugins` / `staticPlugins` | Plugin search folders / plugins to build (folder names) / plugins to link statically (format shared by the wrappers) |
@@ -159,6 +159,40 @@ steamdev -d <deck> deploy --gameid krkrz_sample \
 A gameid may contain only alphanumerics, `_` and `.` (no hyphens). The sample was confirmed to run
 on a Steam Deck (SteamOS 3.8.16, native) on 2026-10-06 (all 24 scenes ok with `-demotest`, the
 bundled SDL3 was loaded, and the save location was `/home/deck/.local/share/wamsoft/krkrz-sample/`).
+
+## arm64 (handhelds / hako-os)
+
+You can also make aarch64 binaries for hako-os (Debian 13 "trixie" arm64), which runs on devices such
+as the Retroid Pocket Mini. The build runs on an x86_64 machine in a container with Debian trixie and the
+aarch64 cross compiler, so glibc and the system libraries match the device.
+
+Setup: make the `deckbuild-rpmini` image with `bash deckbuild/deckbuild.sh -T rpmini image` in steamdev.
+
+```bash
+export KRKRZ_BASE=~/kirikiri
+
+# package the sample (the core demo) for arm64
+make all ARCH=arm64
+# → build/linux-arm64/package/krkrz-sample/      ready-to-run folder
+#   build/linux-arm64/dist/krkrz-sample-1.0.0-linux-aarch64.tar.gz
+
+# send it to the device, register it as an app and start it
+make deploy ARCH=arm64
+
+# your own title (you can also write "arch": "arm64" in linux-config.json)
+PROJECT_DIR=/path/to/mygame make -C /path/to/krkrz_linux all deploy ARCH=arm64
+```
+
+- `ARCH=arm64` (`--arch arm64` / the environment variable `KRKRZ_LINUX_ARCH`) overrides `arch` in
+  `linux-config.json`. The output goes to `build/linux-arm64/`, so it can sit next to x64 (`build/linux/`)
+- For arm64, `SDL_UNIX_CONSOLE_BUILD=ON` and `KRKRZ_USE_A11Y=OFF` (AccessKit has no prebuilt binary for
+  Linux arm64) are passed to CMake by default. Set them in `cmake.options` to override
+- `make deploy` rsyncs the package folder to `root@192.168.7.2:/data/dev/<title>/`, writes
+  `/data/dev/apps/<title>.app` (`Name=` / `Exec=` / `Args=<data> -fullscreen=yes`) and starts it with
+  `/usr/lib/hako/launch-app <title>`. To skip starting it, use `python3 tools/krkrz_linux.py deploy --arch arm64 --no-run`
+- Change the destination with `device` in `linux-config.json` (`host` / `baseDir` / `title` / `args`) or the
+  environment variables `KRKRZ_LINUX_DEVICE` (e.g. `root@192.168.7.2`) / `KRKRZ_LINUX_DEVICE_DIR`.
+  Pass ssh options such as a key with `KRKRZ_LINUX_SSH_OPTS` (e.g. `"-i ~/.ssh/hako"`)
 
 ## Distribution format status
 
