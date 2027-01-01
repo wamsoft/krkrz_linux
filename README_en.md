@@ -1,4 +1,4 @@
-<!-- source_hash: 54be2d9351ac -->
+<!-- source_hash: 7194e7f9f16e -->
 # krkrz_linux — Kirikiri Z for Linux
 
 [日本語](README.md) | English
